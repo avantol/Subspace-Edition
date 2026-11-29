@@ -4764,9 +4764,16 @@ void UI_Constructor::prepareSending(qint64 nowMS) {
     // An INCOMING transfer exempts nothing: each ACK / NACK, and anything
     // else sent meanwhile, asks. (Before: hasActiveSession() || negotiating,
     // which was also true while we only received.)
-    bool const arqOurs = m_chunkedArq && m_chunkedArq->hasActiveTxSession();
-    if (!arqOurs) m_arqEntryGranted = false;
-    bool const askArq = arqOurs && m_arqEntryGranted;
+    // [Build 530 arqsession; WM8Q 2026-11-29 20:45:11Z, a file send keyed
+    // with no ask: the send before it had been halted, and the "entered
+    // under a grant" flag, cleared only here, was still up because this
+    // code does not run while idle] The grant is remembered by the SESSION
+    // it was given to (ChunkedArq::txSessionSerial, new for every session):
+    // a later session can never take it over, whatever ran in between.
+    quint64 const arqSession =
+        m_chunkedArq ? m_chunkedArq->txSessionSerial() : 0;
+    bool const arqOurs = arqSession != 0;
+    bool const askArq = arqOurs && m_arqGrantedSession == arqSession;
     bool const askWanted = m_tune || msgLength > 0;
     bool const askApplies = !m_askLease.hasExpired() && !askArq && askWanted;
     if (m_iptt == 0 && askApplies && m_askGrantedId == 0 &&
@@ -4891,10 +4898,12 @@ void UI_Constructor::prepareSending(qint64 nowMS) {
         }
         // [study arqask] our ARQ session's first key-up went out under a
         // grant: its later frames no longer ask (see askArq above).
-        if (arqOurs && m_askGrantedId != 0 && !m_arqEntryGranted) {
-            m_arqEntryGranted = true;
+        if (arqOurs && m_askGrantedId != 0 &&
+            m_arqGrantedSession != arqSession) {
+            m_arqGrantedSession = arqSession;
             qWarning() << "[TX-ASK]" << m_askGrantedId
-                       << "ARQ session entered under this grant; its later"
+                       << "ARQ session" << arqSession
+                       << "entered under this grant; its later"
                           " frames do not ask";
         }
         m_iptt = 1;
@@ -6472,8 +6481,9 @@ void UI_Constructor::stopTx() {
 // its key-up after its grant, on a radio we have un-keyed.
 bool UI_Constructor::nextFrameClearedToKey() const {
     return m_askLease.hasExpired() || m_askGrantedId != 0 ||
-           (m_arqEntryGranted && m_chunkedArq &&
-            m_chunkedArq->hasActiveTxSession());
+           // [Build 530 arqsession] THIS session's grant (0 = no session)
+           (m_chunkedArq && m_chunkedArq->txSessionSerial() != 0 &&
+            m_chunkedArq->txSessionSerial() == m_arqGrantedSession);
 }
 
 bool UI_Constructor::holdPttForNextFrame() const {

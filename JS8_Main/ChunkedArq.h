@@ -826,6 +826,26 @@ class Manager : public QObject {
     }
 
     /**
+     * @brief [Build 530 arqsession, study ask/grant] WHICH send session
+     *        of ours is active: a number that is new for every session,
+     *        0 when none is active. A session starts at the two places
+     *        that make hasActiveTxSession() true from false:
+     *        beginNegotiation() and getOrCreateSend(). A negotiation and
+     *        the chunk sends that follow it are ONE session (the phase
+     *        is held open across the hand-over).
+     *
+     *        WHY: "this session's first key-up was granted" must belong
+     *        to the session, not to a flag someone has to remember to
+     *        clear. WM8Q 2026-11-29 20:44:34Z: a file send was halted;
+     *        the flag was cleared only inside prepareSending, which does
+     *        not run while idle; the next file send (20:45:11Z) took the
+     *        halted session's grant as its own and keyed with no ask.
+     */
+    quint64 txSessionSerial() const {
+        return hasActiveTxSession() ? m_txSessionSerial : 0;
+    }
+
+    /**
      * @brief [negodrain 2026-09-03] Chunk sends in flight ONLY --
      * excludes the negotiation phase. The processTxQueue arqhold
      * gate must use THIS, not hasActiveTxSession(): the capability
@@ -882,6 +902,7 @@ class Manager : public QObject {
      * (abort). endNegotiation() is idempotent.
      */
     void beginNegotiation(QString const &peer) {
+        if (!hasActiveTxSession()) ++m_txSessionSerial; // [Build 530 arqsession] a new session
         m_negotiating = true;
         m_negotiatingPeer = peer.toUpper();
     }
@@ -1504,6 +1525,7 @@ class Manager : public QObject {
     // [2026-07-23 negophase] Opening phase of a TX session — see
     // beginNegotiation(). Folded into hasActiveTxSession().
     bool                        m_negotiating{false};
+    quint64                     m_txSessionSerial{0}; // [Build 530 arqsession] see txSessionSerial()
     QString                     m_negotiatingPeer;
     QHash<QString, RxState>     m_recv;
 

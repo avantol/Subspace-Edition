@@ -2223,6 +2223,9 @@ void Manager::clearNativeState(RxState &rx) {
 }
 
 SendState &Manager::getOrCreateSend(QString const &peer) {
+    // [Build 530 arqsession] the first send of a session (no negotiation
+    // open, no other send in flight) starts a new session number
+    if (!hasActiveTxSession()) ++m_txSessionSerial;
     return m_sends[peer];
 }
 
