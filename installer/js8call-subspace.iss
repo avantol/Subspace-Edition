@@ -20,6 +20,14 @@ SolidCompression=yes
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Additional shortcuts:"
 
+; [TODO #377] The MAGNET marker file (magnet-update-channel) decides which
+; release list the program asks for updates. Removed here first, so the
+; installer that ran LAST decides: a MAGNET package then installs it again
+; with the rest of the folder below (the build puts it in build\JS8Call),
+; a public package leaves it gone.
+[InstallDelete]
+Type: files; Name: "{app}\magnet-update-channel"
+
 [Files]
 Source: "..\build\JS8Call\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 

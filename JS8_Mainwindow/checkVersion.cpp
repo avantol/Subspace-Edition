@@ -31,7 +31,10 @@
 
 #include "JS8_UI/mainwindow.h"
 
+#include <QCoreApplication>
 #include <QDesktopServices>
+#include <QDir>
+#include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QNetworkAccessManager>
@@ -107,6 +110,29 @@ constexpr char kStoreCatalogUrl[] =
     "https://displaycatalog.mp.microsoft.com/v7.0/products/9NHK74BNKXKC"
     "?market=US&languages=en-US&fieldsTemplate=details";
 
+// [TODO #377, operator 2026-12-02] The marker file a MAGNET package
+// installs. Its ONLY effect is which release list the update check asks:
+// with it, the MAGNET list from the very first start, before any settings
+// file and before SuperSpotter has been seen. It does NOT make the station
+// a MAGNET station (m_superSpotterSeen is decided as before, nowhere
+// else reads this file). Only its presence counts; the program never
+// writes it. Where a package puts it:
+//   Windows  beside JS8Call.exe (the installer's {app} folder)
+//   Linux    /usr/share/js8call-subspace/ (the program is in /usr/bin)
+constexpr char kMagnetChannelMarker[] = "magnet-update-channel";
+
+// The marker's path when a package installed one, else an empty string.
+QString magnetChannelMarkerPath() {
+    QString const appDir = QCoreApplication::applicationDirPath();
+    for (QString const &dir :
+         {appDir, appDir + QStringLiteral("/../share/js8call-subspace")}) {
+        QFileInfo const fi(QDir(dir), QString::fromLatin1(kMagnetChannelMarker));
+        if (fi.isFile())
+            return fi.canonicalFilePath();
+    }
+    return {};
+}
+
 }  // namespace
 
 void UI_Constructor::checkVersion(bool const alertOnUpToDate) {
@@ -117,8 +143,17 @@ void UI_Constructor::checkVersion(bool const alertOnUpToDate) {
     QByteArray const chOverride = qgetenv("JS8_UPDATE_CHANNEL");
     // [TODO #299] A MAGNET station never follows the Store or the public
     // releases: the Store would offer whatever public build is newest.
-    bool const magnet = m_superSpotterSeen;
-    bool const appx = magnet                     ? false
+    // [TODO #377] ... and neither does a copy installed from a MAGNET
+    // package (the marker file), from its first start on. Either one is
+    // enough; the marker can only add the MAGNET list, never take it
+    // away from a station that has the MAGNET identity without it.
+    QString const marker = magnetChannelMarkerPath();
+    bool const magnet = m_superSpotterSeen || !marker.isEmpty();
+    qWarning() << "[UPDATE-CHECK] release list:"
+               << (magnet ? "MAGNET" : "public")
+               << "(marker file:" << (marker.isEmpty() ? QStringLiteral("none") : marker)
+               << ", MAGNET identity in settings:" << m_superSpotterSeen << ")";
+    bool const appx = magnet                    ? false
                       : (chOverride == "store")  ? true
                       : (chOverride == "github") ? false
                                                  : runningAsAppx();

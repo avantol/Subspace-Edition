@@ -263,6 +263,20 @@ jobs:
         patch=$(grep WSJTX_VERSION_PATCH Versions.cmake | grep -oP '[0-9]+\.[0-9]+')
         echo "APP_VERSION=${major}.${minor}.${patch}" >> $GITHUB_OUTPUT
 
+    # [TODO #377] A MAGNET package carries the marker file that points the
+    # program's update check at the MAGNET release list from its first
+    # start. Every build of the study branch is a MAGNET package (all its
+    # testers are MAGNET members). Tied to the branch NAME, so the same
+    # workflow merged to master makes public packages with no marker.
+    # Placed in the packaged folder: the installer and the Files set both
+    # take that folder whole.
+    - name: Add the MAGNET update-channel marker (study branch only)
+      if: github.ref_name == 'study-ask-grant'
+      shell: msys2 {0}
+      run: |
+        cp installer/magnet-update-channel build/JS8Call/magnet-update-channel
+        ls -la build/JS8Call/magnet-update-channel
+
     - name: Create Installer
       run: |
         & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DAppVersion="${{ steps.version.outputs.APP_VERSION }}" installer\js8call-subspace.iss
