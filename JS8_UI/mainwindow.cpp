@@ -15534,6 +15534,13 @@ void UI_Constructor::emitPTT(bool on) {
     }
     if (!on) m_pttHeldBetweenFrames = false; // [flrig reservation] dropped
 
+    // [cbtimes 2026-12-04] the playback stream's late-callback list says
+    // for each late callback whether Subspace had the radio keyed: this
+    // is the one place PTT is commanded, so it is told here (an atomic
+    // store; the object lives on the audio thread). The Settings window's
+    // own "Test PTT" button keys without a transmission and is not told.
+    m_soundOutput->setRadioKeyed(on);
+
     Q_EMIT m_config.transceiver_ptt(on);
 
     // emit to network

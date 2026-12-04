@@ -10,6 +10,8 @@
 #include <QDateTime>
 #include <QIODevice>
 #include <QLoggingCategory>
+#include <QThread>
+#include <QTimer>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -97,13 +99,18 @@ SoundOutput::onPlayback(void * pOutput, ma_uint32 frameCount)
     // chunk to cover the gap (the "sputter" signature).
     // Log only when an interval is anomalous so we don't drown the
     // log in routine callbacks. [cbprobereset] The previous callback's
-    // time is per device (m_lastCallbackMs), cleared at every stream
+    // time is per device (m_lastCallbackNs), cleared at every stream
     // start, so a stopped stream's off time is never counted.
-    qint64 const lastCallbackMs =
-        m_lastCallbackMs.load(std::memory_order_relaxed);
-    qint64 const nowMs = QDateTime::currentMSecsSinceEpoch();
-    if (lastCallbackMs > 0) {
-        qint64 const dt = nowMs - lastCallbackMs;
+    // [cbtimes 2026-12-04] Measured on the STEADY clock: the wall clock
+    // can be stepped by the time service, and a forward step of 150 ms
+    // or more was indistinguishable from a late callback.
+    qint64 const lastCallbackNs =
+        m_lastCallbackNs.load(std::memory_order_relaxed);
+    qint64 const nowNs =
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+    if (lastCallbackNs > 0) {
+        qint64 const dt = (nowNs - lastCallbackNs) / 1000000;   // ms
         // [BUILD 291] Threshold 150 ms — actual callback period on
         // this device is 70-82 ms (one buffer period), so any value
         // up to ~100 ms is healthy normal. 150 ms catches genuine
@@ -114,16 +121,32 @@ SoundOutput::onPlayback(void * pOutput, ma_uint32 frameCount)
         if (dt >= 150) {
             // [#174] RECORD ONLY -- no logging on this thread. See the
             // header: two atomic updates, no allocation, no I/O.
-            // reportLateCallbacks() drains these from the GUI thread.
+            // reportLateCallbacks() drains these from this object's
+            // thread (the audio QThread), never from this callback.
             m_lateCallbacks.fetch_add(1, std::memory_order_relaxed);
             qint64 worst = m_worstLateMs.load(std::memory_order_relaxed);
             while (dt > worst &&
                    !m_worstLateMs.compare_exchange_weak(
                        worst, dt, std::memory_order_relaxed)) {
             }
+            // [cbtimes 2026-12-04] ... and one entry in the list, for
+            // its own log line (see the header). Still no allocation and
+            // no I/O here: a clock read and plain stores. A full list is
+            // never overwritten, only counted.
+            quint32 const head = m_lateHead.load(std::memory_order_relaxed);
+            if (head - m_lateTail.load(std::memory_order_acquire)
+                    < kLateListSize) {
+                LateCallback & e = m_lateList[head % kLateListSize];
+                e.wallMs = QDateTime::currentMSecsSinceEpoch();
+                e.lateMs = static_cast<qint32>(dt);
+                e.keyed  = m_radioKeyed.load(std::memory_order_relaxed);
+                m_lateHead.store(head + 1, std::memory_order_release);
+            } else {
+                m_lateNotListed.fetch_add(1, std::memory_order_relaxed);
+            }
         }
     }
-    m_lastCallbackMs.store(nowMs, std::memory_order_relaxed);
+    m_lastCallbackNs.store(nowNs, std::memory_order_relaxed);
 
     qint64 const totalBytes = m_format.bytesForFrames(frameCount);
     char *       out        = static_cast<char *>(pOutput);
@@ -157,6 +180,8 @@ SoundOutput::onPlayback(void * pOutput, ma_uint32 frameCount)
 void
 SoundOutput::reportLateCallbacks()
 {
+    // [cbtimes] the single lines first, so they stand before the total
+    listLateCallbacks();
     int const late = m_lateCallbacks.exchange(0, std::memory_order_relaxed);
     if (!late)
         return;
@@ -165,6 +190,38 @@ SoundOutput::reportLateCallbacks()
                << "late playback callback(s) this session, worst"
                << worst << "ms (>=150 ms means the audio thread was"
                << "preempted; the card likely underran)";
+}
+
+// [cbtimes 2026-12-04] One log line for each late callback the playback
+// callback put in the list: when it arrived (UTC, to compare with the
+// "[PTT] commanded on / off" lines), how long after the callback before
+// it, and whether Subspace had the radio keyed at that moment. Runs on
+// this object's thread (the once-a-second timer started in
+// buildAndStart, and teardown), never on miniaudio's callback thread.
+void
+SoundOutput::listLateCallbacks()
+{
+    quint32       tail = m_lateTail.load(std::memory_order_relaxed);
+    quint32 const head = m_lateHead.load(std::memory_order_acquire);
+    for (; tail != head; ++tail) {
+        LateCallback const e = m_lateList[tail % kLateListSize];
+        qWarning().noquote()
+            << "[AUDIO-CB-PROBE]" << m_tag << "late playback callback at"
+            << QDateTime::fromMSecsSinceEpoch(e.wallMs).toUTC().toString(
+                   QStringLiteral("yyyy-MM-ddTHH:mm:ss.zzz")) + "Z:"
+            << e.lateMs << "ms after the one before; radio keyed by Subspace:"
+            << (e.keyed ? "YES" : "no");
+        // only now may the callback reuse this entry
+        m_lateTail.store(tail + 1, std::memory_order_release);
+    }
+    int const notListed =
+        m_lateNotListed.exchange(0, std::memory_order_relaxed);
+    if (notListed) {
+        qWarning().noquote()
+            << "[AUDIO-CB-PROBE]" << m_tag << notListed
+            << "more late playback callback(s) not listed: the list holds"
+            << kLateListSize << "between two looks";
+    }
 }
 
 void
@@ -258,12 +315,28 @@ SoundOutput::buildAndStart(QIODevice * source)
     m_source = source;
 
     // [cbprobereset] fresh stream: no previous callback to measure from
-    m_lastCallbackMs.store(0, std::memory_order_relaxed);
+    m_lastCallbackNs.store(0, std::memory_order_relaxed);
     if (ma_device_start(m_dev) != MA_SUCCESS) {
         Q_EMIT error(tr("Failed to start audio output device."));
         teardown();
         m_source = nullptr;
         return false;
+    }
+
+    // [cbtimes 2026-12-04] The late-callback list is written out once a
+    // second from here on. The timer is a child of this object, so it
+    // fires on this object's thread; it is made only when this call runs
+    // on that thread (a timer cannot be made for an object of another
+    // thread). Without it the list is still written at every teardown.
+    if (!m_lateTimer && QThread::currentThread() == thread()) {
+        m_lateTimer = new QTimer(this);
+        m_lateTimer->setInterval(kLateListMs);
+        connect(m_lateTimer, &QTimer::timeout,
+                this, &SoundOutput::listLateCallbacks);
+    }
+    if (m_lateTimer && !m_lateTimer->isActive()
+        && QThread::currentThread() == thread()) {
+        m_lateTimer->start();
     }
 
     // [TODO #113 2026-07-23] Report what we ACTUALLY opened (see the
@@ -385,7 +458,7 @@ SoundOutput::resume()
 {
     if (m_deviceInitialized && !ma_device_is_started(m_dev)) {
         // [cbprobereset] the time spent suspended is not a late callback
-        m_lastCallbackMs.store(0, std::memory_order_relaxed);
+        m_lastCallbackNs.store(0, std::memory_order_relaxed);
         if (ma_device_start(m_dev) != MA_SUCCESS) {
             Q_EMIT error(tr("Failed to resume audio output device."));
         } else {

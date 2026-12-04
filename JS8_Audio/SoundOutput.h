@@ -12,6 +12,7 @@
 #include <atomic>
 
 class QIODevice;
+class QTimer;
 
 // Streams audio samples from a QIODevice source (the Modulator) to the
 // system's selected output device.
@@ -50,6 +51,13 @@ class SoundOutput : public QObject {
     // [TODO #335] retire the device; the next restart()/warmStart opens
     // a fresh one on the configured device
     Q_SLOT void rebuild();
+    // [cbtimes 2026-12-04] Told by the one place that commands PTT
+    // (UI_Constructor::emitPTT), from the GUI thread; read by the playback
+    // callback for the late-callback list below. One atomic store, so it
+    // is safe to call from any thread.
+    void        setRadioKeyed(bool keyed) {
+        m_radioKeyed.store(keyed, std::memory_order_relaxed);
+    }
 
   public Q_SLOTS:
     void setFormat(AudioDeviceInfo const & device, unsigned channels,
@@ -121,8 +129,37 @@ class SoundOutput : public QObject {
     // 30 s values in the field, impossible for a running stream. Cleared
     // before every ma_device_start (buildAndStart, resume), while no
     // callback can run, so only gaps inside a running stream count.
-    std::atomic<qint64> m_lastCallbackMs{0};
-    void reportLateCallbacks();   // GUI thread only
+    // [cbtimes 2026-12-04] Now a STEADY-clock time in ns (was wall-clock
+    // ms): a step of the PC's clock by the time service would have been
+    // counted as a late callback that never happened.
+    std::atomic<qint64> m_lastCallbackNs{0};
+    void reportLateCallbacks();   // this object's thread only, never the callback
+
+    // [cbtimes 2026-12-04, W5TTA 12-04: "the probe only prints a total
+    // when the stream closes ... I can't tell whether any of them fell
+    // inside a transmission"] EACH late callback is listed with its own
+    // time, its length and whether Subspace had the radio keyed. The
+    // callback only fills a fixed list (no allocation, no I/O, as #174
+    // requires); listLateCallbacks() writes the log lines from this
+    // object's thread, once a second and at teardown. One writer (the
+    // callback thread) and one reader (this object's thread): the writer
+    // owns m_lateHead, the reader owns m_lateTail, and the writer never
+    // overwrites an entry the reader has not taken -- when the list is
+    // full it only counts (m_lateNotListed).
+    struct LateCallback {
+        qint64 wallMs;   // UTC, for the log line only; the length is steady-clock
+        qint32 lateMs;   // time since the callback before it
+        bool   keyed;    // m_radioKeyed when it arrived
+    };
+    static constexpr quint32 kLateListSize = 64;   // chosen: entries between two looks
+    static constexpr int     kLateListMs   = 1000; // chosen: how often the list is written out
+    LateCallback         m_lateList[kLateListSize] = {};
+    std::atomic<quint32> m_lateHead{0};
+    std::atomic<quint32> m_lateTail{0};
+    std::atomic<int>     m_lateNotListed{0};
+    std::atomic<bool>    m_radioKeyed{false};
+    QTimer *             m_lateTimer = nullptr;
+    void listLateCallbacks();     // this object's thread only, never the callback
     // [AUDIO-PRIORITY 2026-06-16 build 286] miniaudio puts thread
     // priority on the context, not the device — so we own a context.
     // Init'd once per buildAndStart and torn down with the device.
