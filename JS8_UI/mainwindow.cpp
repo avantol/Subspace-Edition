@@ -4746,8 +4746,10 @@ void UI_Constructor::prepareSending(qint64 nowMS) {
     // does: it is a transmission. The pressed Tune waits here (key-up in 0 ms:
     // it keys the moment it is granted), the grant ends when Tune ends
     // (end_tuning -> stopTxMechanical), and un-pressing a waiting Tune takes
-    // the ask back the same way. A Tune pressed while a message waits or is
-    // granted uses that message's ask.
+    // the ask back the same way. [tunemsg 2026-12-05, TODO #381] A Tune is
+    // refused while a message waits or is being sent (on_tuneButton_clicked),
+    // so a Tune never runs inside a message's ask. (Before: "a Tune pressed
+    // while a message waits or is granted uses that message's ask".)
     // No Arbiter: the lease runs out, the waiting frame keys at its slot as
     // before, and the ask is taken back. While a frame waits for its grant
     // there is no flrig reservation and no TX.PENDING: nothing is claimed
@@ -12679,6 +12681,28 @@ void UI_Constructor::on_tuneButton_clicked(bool checked) {
         showTxRefused(tr("Tune refused"), why);
         return;
     }
+    // [tunemsg 2026-12-05, TODO #381, operator: "refuse tune while a message
+    // waits"] Tune is refused while a message waits for its slot or is being
+    // sent. WM8Q 2026-12-05 20:28:53Z: a Tune pressed 5 s after "@MAGTG SNR?"
+    // was queued (key-up due 6.8 s later) keyed at once inside that message's
+    // grant; the end of the Tune (end_tuning -> stopTxMechanical ->
+    // resetMessage) then cleared the box and the queue, and the message never
+    // went out, with nothing said. On the study line the same press also
+    // took TX.PENDING back, so the Arbiter ended the message's grant 1 to 2 ms
+    // before the key-up. The operator halts the message or lets it go, then
+    // tunes. A Tune already on is not touched: its un-press passes.
+    if (checked && !m_tune &&
+        (isMessageQueuedForTransmit() || !m_txFrameQueue.isEmpty())) {
+        QString const why = tr("a message is waiting or being sent");
+        qWarning() << "[TX-CAUSE] tune refused:" << why;
+        QSignalBlocker const blockButton(ui->tuneButton);
+        QSignalBlocker const blockAction(ui->actionEnable_Tuning_Tone_TUNE);
+        ui->tuneButton->setChecked(false);
+        ui->actionEnable_Tuning_Tone_TUNE->setChecked(false);
+        resetPushButtonToggleText(ui->tuneButton);
+        showTxRefused(tr("Tune refused"), why);
+        return;
+    }
     static bool lastChecked = false;
     if (lastChecked == checked)
         return;
@@ -12702,6 +12726,7 @@ void UI_Constructor::on_tuneButton_clicked(bool checked) {
         itone[0] = 0;
         on_monitorButton_clicked(true);
         m_tune = true;
+        updateButtonDisplay(); // [tunebuttons] the action buttons grey at the press
     }
     Q_EMIT tune(checked);
 }
@@ -13571,7 +13596,14 @@ void UI_Constructor::updateButtonDisplay() {
     // hasActiveRxWindow() in here to lock the entire row in one stroke
     // (the compose box stays editable on RX — that lock is arqBoxBusy,
     // TX-only, separate).
-    bool isTransmitting = isMessageQueuedForTransmit() ||
+    // [tunebuttons 2026-12-05, TODO #381, operator: "When tuning, simply
+    // disable the action buttons"] A Tune counts as transmitting here from
+    // its press (m_tune), not only once the radio is keyed, and
+    // on_tuneButton_clicked calls this at the press. Before, this function
+    // ran once a second only while NOT transmitting, so during a Tune the
+    // row stayed live until something else redrew it (WM8Q 2026-12-05: a
+    // stored message could be chosen during a Tune; typing greyed the row).
+    bool isTransmitting = m_tune || isMessageQueuedForTransmit() ||
                           (m_chunkedArq &&
                            (m_chunkedArq->hasActiveTxSession() ||
                             m_chunkedArq->hasActiveRxWindow())) ||
