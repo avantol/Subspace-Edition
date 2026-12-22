@@ -61,9 +61,9 @@ project(
   LANGUAGES C CXX
 )
 
-set(PROJECT_VENDOR "Jordan Sherer, KN4CRD")
-set(PROJECT_CONTACT "Jordan Sherer <kn4crd@gmail.com>")
-set(PROJECT_COPYRIGHT "Copyright (C) 2001-2018 by Joe Taylor, K1JT, (C) 2018 by Jordan Sherer, KN4CRD, (C) of contributed work is owned by individual contributors")
+set(PROJECT_VENDOR "WM8Q apps")
+set(PROJECT_CONTACT "subs.avantol@xoxy.net")
+set(PROJECT_COPYRIGHT "Copyright (C) 2001-2018 by Joe Taylor, K1JT, (C) 2018 by Jordan Sherer, KN4CRD, (C) of contributed work is owned by individual contributors, (C) 2026 John A. van Tol")
 set(PROJECT_HOMEPAGE https://github.com/avantol/Subspace-Edition)
 set(PROJECT_SUMMARY_DESCRIPTION "${PROJECT_NAME} - Digital Modes for Weak Signal Communications in Amateur Radio.")
 set(PROJECT_DESCRIPTION "${PROJECT_SUMMARY_DESCRIPTION}
@@ -185,7 +185,7 @@ set_target_properties(
   MACOSX_BUNDLE_BUNDLE_NAME            "Subspace Edition"
   MACOSX_BUNDLE_BUNDLE_EXECUTABLE_NAME "${PROJECT_NAME}"
   MACOSX_BUNDLE_COPYRIGHT              "${PROJECT_COPYRIGHT}"
-  MACOSX_BUNDLE_GUI_IDENTIFIER          "org.kn4crd.js8call"
+  MACOSX_BUNDLE_GUI_IDENTIFIER          "com.js8ss.subspace"
 )
 
 #------------------------------------------------------------------------------#
