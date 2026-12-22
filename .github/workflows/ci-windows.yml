@@ -31,6 +31,7 @@ jobs:
 
     - uses: msys2/setup-msys2@v2
       with:
+        msystem: UCRT64
         update: true
         cache: true
         install: >-
@@ -41,49 +42,27 @@ jobs:
           ninja:p
           boost:p
           fftw:p
+          qt6-base:p
+          qt6-tools:p
+          qt6-serialport:p
+          libusb:p
 
-    # [2026-10-15] MSYS2 dropped libusb for mingw64 from its package
-    # database (ucrt64/clang64 only; "target not found", run 38824655859
-    # twice), but FindHamlib.cmake REQUIRES its headers and library
-    # (libfind_package (Hamlib Usb)) -- leaving it out failed Configure
-    # (run 38824979430). The last mingw64 build is still on MSYS2's file
-    # server: install that exact file. If it is ever removed there, the
-    # choice is between moving this build to UCRT64 and making Usb optional
-    # in FindHamlib on Windows.
-    - name: Install libusb (last mingw64 build, by file)
-      shell: msys2 {0}
-      run: |
-        pacman -U --noconfirm https://repo.msys2.org/mingw/mingw64/mingw-w64-x86_64-libusb-1.0.30-1-any.pkg.tar.zst
-
-    # [2026-11-22] The same for qt6-serialport: "target not found:
-    # mingw-w64-x86_64-qt6-serialport" (run 45097485930, twice) on the day
-    # MSYS2 moved mingw64 to Qt 6.12.0. qt6-base 6.12.0-2 and qt6-tools
-    # 6.12.0-1 are in the package database; the serialport file of the same
-    # Qt version is on the file server. It MUST match qt6-base's Qt version.
-    #
-    # [2026-11-27] It stopped matching five days later: MSYS2 moved
-    # qt6-base to 6.12.1 while qt6-serialport stayed at 6.12.0 (no 6.12.1
-    # file exists). The build stayed green and the installers for 528 and
-    # 529 would not start ("entry point not found in Qt6SerialPort.dll").
-    # So ALL THREE Qt packages are now installed by file, at ONE Qt
-    # version, and the next step refuses to go on when they differ.
-    # To move to a newer Qt: change the three file names together, to a
-    # version the file server has for all three. When the database lists
-    # qt6-serialport again, the three can go back into the pacboy list
-    # above (qt6-base:p qt6-tools:p qt6-serialport:p); keep the check.
-    - name: Install Qt (three packages by file, one Qt version)
-      shell: msys2 {0}
-      run: |
-        pacman -U --noconfirm \
-          https://repo.msys2.org/mingw/mingw64/mingw-w64-x86_64-qt6-base-6.12.0-2-any.pkg.tar.zst \
-          https://repo.msys2.org/mingw/mingw64/mingw-w64-x86_64-qt6-tools-6.12.0-1-any.pkg.tar.zst \
-          https://repo.msys2.org/mingw/mingw64/mingw-w64-x86_64-qt6-serialport-6.12.0-1-any.pkg.tar.zst
-
+    # [2026-12-22] Migrated MINGW64 -> UCRT64. MSYS2 is retiring the
+    # MINGW64 environment by emptying its package database in stages:
+    # libusb went first (2026-10-15), then qt6 churned (2026-11-22/27),
+    # and finally boost and fftw were dropped too ("target not found",
+    # run 51139460383 twice). Each round had been patched by installing
+    # the last mingw64 file by hand -- bailing a sinking boat. UCRT64's
+    # database is complete and version-consistent (qt6-base/tools/
+    # serialport all one Qt version, plus libusb, boost, fftw), so every
+    # by-file workaround folds back into the pacboy list above and all
+    # paths move from /mingw64 to /ucrt64. The check below stays as a
+    # guard in case the DB ever drifts mid-update between qt6 packages.
     - name: Check that every Qt package has the same Qt version
       shell: msys2 {0}
       run: |
         # "name version-release" -> version, release number dropped
-        qtver() { pacman -Q "mingw-w64-x86_64-$1" | awk '{print $2}' | sed 's/-[0-9]*$//'; }
+        qtver() { pacman -Q "mingw-w64-ucrt-x86_64-$1" | awk '{print $2}' | sed 's/-[0-9]*$//'; }
         base=$(qtver qt6-base)
         tools=$(qtver qt6-tools)
         serial=$(qtver qt6-serialport)
@@ -95,7 +74,7 @@ jobs:
         # every other installed Qt 6 package is listed, and a different
         # version is flagged (a warning: these come in as build-time
         # dependencies; what ships is proven by the start test below)
-        pacman -Q | awk '$1 ~ /^mingw-w64-x86_64-qt6-/ {print $1, $2}' | while read name ver; do
+        pacman -Q | awk '$1 ~ /^mingw-w64-ucrt-x86_64-qt6-/ {print $1, $2}' | while read name ver; do
             v=$(echo "$ver" | sed 's/-[0-9]*$//')
             echo "  $name $v"
             if [ "$v" != "$base" ]; then
@@ -111,7 +90,7 @@ jobs:
     # everywhere else (no ABI cross-toolchain surprises), and arrive
     # via the same package manager already in this workflow. Qt headers,
     # libs, plugins, and windeployqt all live under MSYSTEM_PREFIX
-    # (/mingw64 on this runner).
+    # (/ucrt64 on this runner).
 
     - name: Download Hamlib
       uses: robinraju/release-downloader@v1.12
@@ -135,7 +114,7 @@ jobs:
           -DCMAKE_PREFIX_PATH="${GITHUB_WORKSPACE}/local/hamlib;${MSYSTEM_PREFIX}" \
           -DCMAKE_BUILD_TYPE=${{ inputs.build-type || 'Release' }} \
           -DENABLE_JTTY=ON \
-          -DFFTW3F_LIBRARY=/mingw64/lib/libfftw3f.a
+          -DFFTW3F_LIBRARY=/ucrt64/lib/libfftw3f.a
 
     - name: Build
       shell: msys2 {0}
@@ -179,7 +158,7 @@ jobs:
             [ -e "$visited_dir/$key" ] && return
             touch "$visited_dir/$key"
             objdump -p "$pe" 2>/dev/null | awk '/DLL Name:/{print $3}' | while read dll; do
-                local src="/mingw64/bin/$dll"
+                local src="/ucrt64/bin/$dll"
                 local dst="$target_dir/$dll"
                 if [ -f "$src" ]; then
                     [ -f "$dst" ] || cp "$src" "$dst"
@@ -240,7 +219,7 @@ jobs:
         cd build/JS8Call
         set +e
         # PATH holds Windows' own folders only, as on a user's PC: a DLL
-        # missing from the package is not quietly found in /mingw64/bin
+        # missing from the package is not quietly found in /ucrt64/bin
         env PATH="/c/Windows/System32:/c/Windows" /usr/bin/timeout 120 ./JS8Call.exe --version
         rc=$?
         set -e
