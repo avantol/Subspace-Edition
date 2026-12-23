@@ -11,6 +11,22 @@
 
 Q_DECLARE_LOGGING_CATEGORY(emulatesplittransceiver_js8)
 
+namespace {
+// [#277 / issue #6 2026-12-23] The Rx-dial restore after an emulated-split
+// transmission is a single CAT write, and a rig still switching from Tx to
+// Rx can drop it with no error (FT-891 via flrig, Dkane00; also reported on
+// a 991A, W0IFM). The #277 guard in handle_update() substitutes the Rx
+// frequency for the main window, which also hides the lost restore -- so
+// when a later poll still finds the rig on the Tx dial, the restore is sent
+// again. Bounded rather than timed: at most this many re-sends per Tx
+// cycle, and only within this window after PTT off, so an operator who
+// later tunes onto that dial on purpose is left alone. Chosen values: three
+// re-sends spans several 1 s polls without running on; 15 s is comfortably
+// past any Tx->Rx settle yet well short of a deliberate QSY.
+int const max_restores{3};             // re-sends per transmission
+qint64 const restore_window_ms{15000}; // after PTT off
+} // namespace
+
 EmulateSplitTransceiver::EmulateSplitTransceiver(
     std::unique_ptr<Transceiver> wrapped, QObject *parent)
     : Transceiver{parent}, wrapped_{std::move(wrapped)}, rx_frequency_{0},
@@ -40,6 +56,17 @@ void EmulateSplitTransceiver::set(TransceiverState const &s,
     rx_frequency_ = s.frequency();
     tx_frequency_ = s.tx_frequency();
     split_ = s.split();
+
+    // Track the key/unkey edge for the lost-restore re-send in
+    // handle_update(). Reset the budget each time PTT is asserted; start
+    // the window the moment PTT drops.
+    if (s.ptt()) {
+        since_unkey_.invalidate();
+        restores_left_ = max_restores;
+    } else if (last_set_.ptt()) {
+        since_unkey_.start();
+    }
+    last_set_ = s;
 
     TransceiverState emulated_state{s};
     if (s.ptt() && split_)
@@ -92,9 +119,36 @@ void EmulateSplitTransceiver::handle_update(TransceiverState const &state,
         // withdrawn: the 09-27 record shows the nominal staying correct,
         // because the unkeyed branch of the rig-state handler reads the
         // frequency this class has already substituted.
+        //
+        // [#277 / issue #6 2026-12-23, NOW OBSERVED] The branch does fire
+        // in the field: a Yaesu FT-891 through flrig dropped the restore
+        // whenever it arrived 150-163 ms after PTT off (Dkane00, with
+        // flrig traces), and a 991A shows the same. The guard keeps the
+        // UI honest, but on its own it also hides that the rig never
+        // moved back and nothing re-sends the restore -- so the re-send
+        // below was added.
         else if (split_ && tx_frequency_ && rx_frequency_ != tx_frequency_ &&
-                 state.frequency() == tx_frequency_)
+                 state.frequency() == tx_frequency_) {
             new_state.frequency(rx_frequency_);
+
+            // [#277 / issue #6] The substitution above hides the Tx dial
+            // from the main window, so a lost restore would go unseen --
+            // the rig would keep receiving on the Tx dial with nothing to
+            // move it back. Re-send the restore, within budget and window.
+            // Queued, because the wrapped transceiver is still inside its
+            // own update signal here.
+            if (restores_left_ > 0 && !restore_queued_ &&
+                since_unkey_.isValid() &&
+                !since_unkey_.hasExpired(restore_window_ms)) {
+                restore_queued_ = true;
+                QMetaObject::invokeMethod(
+                    this,
+                    [this, sequence_number]() {
+                        restore_rx_dial(sequence_number);
+                    },
+                    Qt::QueuedConnection);
+            }
+        }
 
         // These are always what was requested in prior set state operation
         new_state.tx_frequency(tx_frequency_);
@@ -106,6 +160,25 @@ void EmulateSplitTransceiver::handle_update(TransceiverState const &state,
         // signal emulated state
         Q_EMIT update(new_state, sequence_number);
     }
+}
+
+void EmulateSplitTransceiver::restore_rx_dial(unsigned sequence_number) {
+    restore_queued_ = false;
+    // A new transmission, or going offline, may have arrived first.
+    if (last_set_.ptt() || !last_set_.online())
+        return;
+    --restores_left_;
+    qCWarning(emulatesplittransceiver_js8)
+        << "rig still on the transmit dial" << tx_frequency_
+        << "after PTT off, restoring" << rx_frequency_ << "again,"
+        << restores_left_ << "tries left";
+    // Re-issue the restore exactly as set() did for the unkey: the last
+    // requested state (Rx frequency, mode, PTT off), with split emulation
+    // flattened the same way.
+    TransceiverState s{last_set_};
+    s.split(false);
+    s.tx_frequency(0);
+    wrapped_->set(s, sequence_number);
 }
 
 Q_LOGGING_CATEGORY(emulatesplittransceiver_js8, "emulatesplittransceiver.js8",
