@@ -3,6 +3,8 @@
 
 #include "Transceiver.h"
 
+#include <QElapsedTimer>
+
 #include <memory>
 
 //
@@ -41,11 +43,21 @@ class EmulateSplitTransceiver final : public Transceiver {
 
   private:
     void handle_update(TransceiverState const &, unsigned seqeunce_number);
+    void restore_rx_dial(unsigned sequence_number);
 
     std::unique_ptr<Transceiver> wrapped_;
     Frequency rx_frequency_; // requested Rx frequency
     Frequency tx_frequency_; // requested Tx frequency
     bool split_;             // requested split state
+
+    // [#277 / issue #6] A lost Rx-dial restore after an emulated-split
+    // transmission is invisible once handle_update() substitutes the Rx
+    // frequency for the UI, so it is re-sent when a later poll still finds
+    // the rig on the Tx dial. These hold the state that re-send needs.
+    TransceiverState last_set_;  // last state the client asked for
+    QElapsedTimer since_unkey_;  // started when the client drops PTT
+    int restores_left_{0};       // re-sends still allowed this Tx cycle
+    bool restore_queued_{false}; // one re-send is already queued
 };
 
 #endif
